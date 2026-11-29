@@ -1,7 +1,9 @@
 name: AnyRouter 自动签到
 on:
   schedule:
-    - cron: '0 0 * * *'
+    # 每天 UTC 00:17（北京时间 08:17）运行一次。
+    # 避开 00:00 整点高峰，降低 GitHub 调度延迟或丢跑的概率。
+    - cron: '17 0 * * *'
   workflow_dispatch:
     inputs:
       debug:
@@ -9,6 +11,14 @@ on:
         required: false
         default: false
         type: boolean
+
+permissions:
+  contents: read
+
+# 同一时间只允许一个签到任务，避免定时与手动触发重叠。
+concurrency:
+  group: checkin-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   checkin:
@@ -142,3 +152,34 @@ jobs:
           echo "调试截图已上传为 artifact: checkin-screenshots-${{ github.run_id }}"
           ls -la checkin_screenshots/
         fi
+
+  keepalive:
+    # 公开仓库连续 60 天没有任何提交时，GitHub 会自动禁用定时任务。
+    # 每次定时运行检查上次保活时间，超过 30 天就提交一次，防止定时任务被静默禁用。
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: 保持仓库活跃
+      run: |
+        now=$(date -u +%s)
+        last=0
+        if [ -f .github/keepalive ] && [ -s .github/keepalive ]; then
+          last=$(cat .github/keepalive)
+        fi
+        case "$last" in
+          ''|*[!0-9]*) last=0 ;;
+        esac
+        if [ $((now - last)) -lt 2592000 ]; then
+          echo "最近 30 天内已保活，跳过"
+          exit 0
+        fi
+        echo "$now" > .github/keepalive
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git add .github/keepalive
+        git commit -m "chore: keepalive $(date -u +%Y-%m-%d)"
+        git push
